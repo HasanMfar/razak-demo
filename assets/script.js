@@ -8,6 +8,7 @@
     }
 
     var RESEND_COOLDOWN = parseInt(cfg('resend_cooldown', 60), 10) || 60;
+    var PHONE_RE = new RegExp(cfg('phone_pattern', '09[0-9]{9}'));
 
     var state = {
         phone: '',
@@ -73,9 +74,12 @@
             modal.setAttribute('aria-labelledby', heading.id);
         }
 
-        var first = step.querySelector('input:not([type=hidden]):not([type=checkbox]), button:not(.rzk-back-link)');
+        var first = step.querySelector('input:not([type=hidden]):not([type=checkbox])') ||
+            step.querySelector('button:not(.rzk-back-link)');
         if (first) {
             requestAnimationFrame(function () { first.focus(); });
+        } else if (modal) {
+            requestAnimationFrame(function () { modal.focus(); });
         }
     }
 
@@ -120,8 +124,14 @@
             if (!btn.dataset.idle) btn.dataset.idle = btn.textContent.trim();
             btn.disabled = true;
             btn.setAttribute('aria-busy', 'true');
-            btn.innerHTML = '<span class="rzk-spinner" aria-hidden="true"></span><span>' +
-                (btn.dataset.busy || 'در حال بررسی…') + '</span>';
+            btn.textContent = '';
+            var spin = document.createElement('span');
+            spin.className = 'rzk-spinner';
+            spin.setAttribute('aria-hidden', 'true');
+            var lbl = document.createElement('span');
+            lbl.textContent = btn.dataset.busy || 'در حال بررسی…';
+            btn.appendChild(spin);
+            btn.appendChild(lbl);
         } else {
             btn.disabled = false;
             btn.removeAttribute('aria-busy');
@@ -130,10 +140,10 @@
     }
 
     function errorText(data) {
-        if (!data) return 'درخواست شکست خورد؛ دوباره امتحان کنید.';
+        if (!data) return 'خطایی پیش آمد؛ دوباره امتحان کنید.';
         if (typeof data === 'string') return data;
         if (typeof data.message === 'string') return data.message;
-        return 'درخواست شکست خورد؛ دوباره امتحان کنید.';
+        return 'خطایی پیش آمد؛ دوباره امتحان کنید.';
     }
 
     function post(action, data, btn, onDone) {
@@ -155,7 +165,7 @@
             .catch(function () {
                 onDone({
                     success: false,
-                    data: 'ارتباط با سرور برقرار نشد. اتصال اینترنت را بررسی کنید و دوباره تلاش کنید.'
+                    data: 'ارتباط با سرور برقرار نشد؛ اینترنت را بررسی کنید و یک‌بار دیگر امتحان کنید.'
                 });
             })
             .finally(function () {
@@ -164,6 +174,7 @@
     }
 
     function handleSuccess(res) {
+        stopCountdown();
         var target = (res && res.data && res.data.redirect) ? res.data.redirect : '';
         if (!target) target = state.redirect || cfg('redirect', '');
 
@@ -191,6 +202,7 @@
     function openModal(trigger) {
         var overlay = $('#rzk-modal-overlay');
         if (!overlay) return;
+        googleRetries = 0;
 
         state.lastFocused = trigger || document.activeElement;
         state.redirect = (trigger && trigger.getAttribute('data-redirect')) ||
@@ -200,6 +212,11 @@
         overlay.classList.add('rzk-open');
         document.body.dataset.rzkScroll = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
+
+        state.is2FA = false;
+        state.isExisting = false;
+        state.phone = '';
+        if ($('#rzk-fullname')) $('#rzk-fullname').value = '';
 
         showStep('rzk-step-phone');
         clearError('rzk-step-phone');
@@ -247,6 +264,11 @@
             if (!nodes.length) return;
             var first = nodes[0];
             var last = nodes[nodes.length - 1];
+            if (!overlay.contains(document.activeElement)) {
+                e.preventDefault();
+                first.focus();
+                return;
+            }
             if (e.shiftKey && document.activeElement === first) {
                 e.preventDefault();
                 last.focus();
@@ -282,6 +304,8 @@
                 if ($('#rzk-captcha-question')) $('#rzk-captcha-question').textContent = res.data.question;
                 if ($('#rzk-captcha-token')) $('#rzk-captcha-token').value = res.data.token;
                 if ($('#rzk-captcha-input')) $('#rzk-captcha-input').value = '';
+            } else {
+                setError('rzk-step-phone', errorText(res.data));
             }
         });
     }
@@ -328,7 +352,7 @@
             var btn = this;
             var raw = normalizeDigits(phoneInput ? phoneInput.value : '').replace(/[\s-]/g, '');
 
-            if (!/^09\d{9}$/.test(raw)) {
+            if (!PHONE_RE.test(raw)) {
                 setError('rzk-step-phone', 'شماره موبایل باید ۱۱ رقم باشد و با ۰۹ شروع شود.', phoneInput);
                 return;
             }
@@ -339,7 +363,7 @@
                 var ans = normalizeDigits(captchaInput.value).trim();
                 var token = $('#rzk-captcha-token') ? $('#rzk-captcha-token').value : '';
                 if (ans === '') {
-                    setError('rzk-step-phone', 'حاصل عبارت ریاضی را وارد کنید.', captchaInput);
+                    setError('rzk-step-phone', 'جواب سؤال را وارد کنید.', captchaInput);
                     return;
                 }
                 postData.captcha_ans = ans;
@@ -429,8 +453,8 @@
                         if ($('#rzk-fullname-wrap')) $('#rzk-fullname-wrap').style.display = 'none';
                         var verifyBtn = $('#btn-verify-otp');
                         if (verifyBtn) {
-                            verifyBtn.dataset.idle = 'تایید و ورود';
-                            verifyBtn.textContent = 'تایید و ورود';
+                            verifyBtn.dataset.idle = verifyBtn.dataset.idleExisting || verifyBtn.dataset.idle;
+                            verifyBtn.textContent = verifyBtn.dataset.idle;
                         }
                         startCountdown();
                         showStep('rzk-step-otp');
@@ -489,7 +513,13 @@
 
     /* ---------- OTP request ---------- */
 
+    var otpInFlight = false;
+
     function sendOtp(baleId) {
+        if (otpInFlight) return;
+        otpInFlight = true;
+        if (resendBtn) resendBtn.disabled = true;
+        if (useOtp) useOtp.disabled = true;
         var active = document.querySelector('.rzk-step.active');
         var fromId = active ? active.id : 'rzk-step-phone';
 
@@ -499,6 +529,9 @@
         var btn = fromId === 'rzk-step-bale' ? btnSendBale : null;
 
         post('rzk_send_otp', data, btn, function (res) {
+            otpInFlight = false;
+            if (resendBtn) resendBtn.disabled = false;
+            if (useOtp) useOtp.disabled = false;
             if (!res.success) {
                 setError(fromId, errorText(res.data));
                 return;
@@ -506,7 +539,7 @@
 
             var chatValue = $('#rzk-bale-id');
             var dest = cfg('bale', false)
-                ? ((cfg('chat', 'بله') + ' · ' + normalizeDigits(chatValue ? chatValue.value : '').trim().replace('@', '')))
+                ? ((cfg('chat', 'پیام‌رسان') + ' · ' + normalizeDigits(chatValue ? chatValue.value : '').trim().replace('@', '')))
                 : state.phone;
 
             var desc = $('#rzk-otp-desc');
@@ -517,9 +550,10 @@
             }
             var verifyBtn = $('#btn-verify-otp');
             if (verifyBtn) {
-                var idle = (state.isExisting || state.is2FA) ? 'تایید و ورود' : 'ثبت‌نام و ورود';
-                verifyBtn.dataset.idle = idle;
-                verifyBtn.textContent = idle;
+                verifyBtn.dataset.idle = (state.isExisting || state.is2FA)
+                    ? (verifyBtn.dataset.idleExisting || verifyBtn.dataset.idle || 'تایید و ورود')
+                    : (verifyBtn.dataset.idleNew || 'ثبت‌نام و ورود');
+                verifyBtn.textContent = verifyBtn.dataset.idle;
             }
 
             startCountdown();
@@ -548,7 +582,7 @@
 
     function startCountdown() {
         stopCountdown();
-        var left = parseInt(cfg('resend_cooldown', RESEND_COOLDOWN), 10) || RESEND_COOLDOWN;
+        var left = RESEND_COOLDOWN;
         if (resendBtn) resendBtn.style.display = 'none';
         setCountdown(left);
 
@@ -595,6 +629,8 @@
         });
     }
 
+    var btnVerify = $('#btn-verify-otp');
+
     if (otpInput) {
         otpInput.addEventListener('input', function () {
             var otpLen = parseInt(this.getAttribute('data-otp-length') || cfg('otp_length', 6), 10);
@@ -605,13 +641,13 @@
 
             if (this.getAttribute('aria-invalid') === 'true') clearError('rzk-step-otp');
 
-            if (val.length === otpLen && !btnVerify.disabled) {
+            if (val.length === otpLen && btnVerify && !btnVerify.disabled) {
                 btnVerify.click();
             }
         });
 
         otpInput.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && btnVerify) {
                 e.preventDefault();
                 btnVerify.click();
             }
@@ -627,7 +663,6 @@
         });
     }
 
-    var btnVerify = $('#btn-verify-otp');
     if (btnVerify) {
         btnVerify.addEventListener('click', function () {
             var btn = this;
@@ -637,7 +672,8 @@
             var otpLen = parseInt((otpInput && otpInput.getAttribute('data-otp-length')) || cfg('otp_length', 6), 10);
 
             if (!new RegExp('^\\d{' + otpLen + '}$').test(code)) {
-                setError('rzk-step-otp', 'کد ' + otpLen + ' رقمی را کامل وارد کنید.', $('#rzk-otp-field'));
+                var faLen = String(otpLen).replace(/\d/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'[d]; });
+                setError('rzk-step-otp', 'کد ' + faLen + ' رقمی را کامل وارد کنید.', $('#rzk-otp-field'));
                 return;
             }
 
@@ -682,6 +718,20 @@
             return;
         }
 
+        var btnGoogle = $('#btn-rzk-google');
+        if (btnGoogle && !btnGoogle.dataset.rzkBound) {
+            btnGoogle.dataset.rzkBound = '1';
+            btnGoogle.addEventListener('click', function (e) {
+                e.preventDefault();
+                if (!googleInitialized) {
+                    setError('rzk-step-phone', 'اتصال به گوگل برقرار نشد؛ یک‌بار دیگر امتحان کنید.');
+                    initGoogle();
+                    return;
+                }
+                google.accounts.id.prompt();
+            });
+        }
+
         try {
             google.accounts.id.initialize({
                 client_id: cfg('google_client_id', ''),
@@ -691,14 +741,6 @@
             });
 
             googleInitialized = true;
-
-            var btnGoogle = $('#btn-rzk-google');
-            if (btnGoogle) {
-                btnGoogle.addEventListener('click', function (e) {
-                    e.preventDefault();
-                    google.accounts.id.prompt();
-                });
-            }
         } catch (err) {}
     }
 
@@ -723,6 +765,4 @@
         initGoogle();
     }
 
-    // Keep the visual slots in sync if the browser autofills the code.
-    syncOtpSlots();
 })();

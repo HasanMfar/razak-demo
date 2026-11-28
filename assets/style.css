@@ -3,7 +3,8 @@
  * contrast: text ≥4.5:1 on glass, solid, outline and dark surfaces
  *
  * Every colour, radius, duration and space below is a named token.
- * Site owners override the tokens on #rzk-modal-overlay (see README → CSS variables).
+ * Site owners override the tokens on #rzk-modal-overlay; the .rzk-style-* variants
+ * swap surface/ink tokens on the modal box itself (see README → CSS variables).
  */
 
 :root {
@@ -38,7 +39,7 @@
     --rzk-line-strong: rgba(255, 255, 255, 0.3);
     --rzk-ink: #f7fafc;
     --rzk-ink-soft: rgba(247, 250, 252, 0.76);
-    --rzk-ink-faint: rgba(247, 250, 252, 0.56);
+    --rzk-ink-faint: rgba(247, 250, 252, 0.64);
     --rzk-focus: #8ccbff;
     --rzk-danger: #ff9d9d;
     --rzk-success: #5ad1a8;
@@ -74,6 +75,10 @@
 .rzk-trigger-btn:focus-visible {
     outline: 2px solid var(--rzk-focus);
     outline-offset: 2px;
+}
+
+.rzk-trigger-glass:hover {
+    background: var(--rzk-surface-2);
 }
 
 .rzk-trigger-solid {
@@ -473,6 +478,8 @@
 }
 
 .rzk-btn:hover:not(:disabled) {
+    /* fallback */
+    filter: brightness(1.1);
     background-color: color-mix(in oklab, var(--rzk-accent) 86%, #000);
 }
 
@@ -545,6 +552,8 @@
 
 /* Spinner */
 .rzk-spinner {
+    /* fallback for browsers without color-mix */
+    border-top-color: rgba(255, 255, 255, 0.35);
     display: inline-block;
     flex: 0 0 auto;
     width: 15px;
@@ -820,11 +829,6 @@
     --rzk-shadow: 0 1px 2px rgba(16, 24, 32, 0.08), 0 24px 48px -16px rgba(16, 24, 32, 0.3);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-}
-
-.rzk-style-solid .rzk-btn-google {
-    color: #1f1f1f;
-    background-color: #ffffff;
 }
 
 #rzk-modal-overlay:has(.rzk-style-solid) {
